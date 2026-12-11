@@ -50,20 +50,27 @@ runs:
       working-directory: ./krkn-hub
       run: |
         pids=()
+        COMPOSE_CONFIG="$(docker compose config --format json)"
         for scenario in $(docker compose config --services); do
-          IMAGE=$(docker compose config --format json | jq -r ".services[\"$scenario\"].image")
-          DOCKERFILE=$(docker compose config --format json | jq -r ".services[\"$scenario\"].build.dockerfile")
-          echo "Building $scenario -> $IMAGE (dockerfile: $DOCKERFILE)"
+          IMAGE=$(jq -r --arg service "$scenario" '.services[$service].image' <<<"$COMPOSE_CONFIG")
+          BUILD_CONTEXT=$(jq -r --arg service "$scenario" '.services[$service].build.context' <<<"$COMPOSE_CONFIG")
+          DOCKERFILE=$(jq -r --arg service "$scenario" '.services[$service].build.dockerfile // "Dockerfile"' <<<"$COMPOSE_CONFIG")
+          if [[ "$DOCKERFILE" = /* ]]; then
+            DOCKERFILE_PATH="$DOCKERFILE"
+          else
+            DOCKERFILE_PATH="${BUILD_CONTEXT%/}/${DOCKERFILE#./}"
+          fi
+          echo "Building $scenario -> $IMAGE (context: $BUILD_CONTEXT, dockerfile: $DOCKERFILE_PATH)"
           # Capture the pushed digest at build time (anti-TOCTOU) so signing
           # binds to exactly these bytes rather than re-resolving the tag later.
           docker buildx build \
             --platform linux/amd64 \
             --push \
             --tag "$IMAGE" \
-            --file "$DOCKERFILE" \
+            --file "$DOCKERFILE_PATH" \
             --provenance=false \
             --metadata-file "meta-${scenario}.json" \
-            . &
+            "$BUILD_CONTEXT" &
           pids+=($!)
         done
         failed=0
@@ -118,24 +125,31 @@ runs:
       working-directory: ./krkn-hub
       run: |
         set -euo pipefail
+        COMPOSE_CONFIG="$(docker compose config --format json)"
         for scenario in $(docker compose config --services); do
-          IMAGE=$(docker compose config --format json | jq -r ".services[\"$scenario\"].image")
-          DOCKERFILE=$(docker compose config --format json | jq -r ".services[\"$scenario\"].build.dockerfile")
+          IMAGE=$(jq -r --arg service "$scenario" '.services[$service].image' <<<"$COMPOSE_CONFIG")
+          BUILD_CONTEXT=$(jq -r --arg service "$scenario" '.services[$service].build.context' <<<"$COMPOSE_CONFIG")
+          DOCKERFILE=$(jq -r --arg service "$scenario" '.services[$service].build.dockerfile // "Dockerfile"' <<<"$COMPOSE_CONFIG")
+          if [[ "$DOCKERFILE" = /* ]]; then
+            DOCKERFILE_PATH="$DOCKERFILE"
+          else
+            DOCKERFILE_PATH="${BUILD_CONTEXT%/}/${DOCKERFILE#./}"
+          fi
           case "$IMAGE" in
             */krkn-hub:*) MULTIARCH_IMAGE="${IMAGE/\/krkn-hub://krkn-hub-multiarch:}" ;;
             *) echo "Skipping multi-arch build for $scenario ($IMAGE)"; continue ;;
           esac
-          echo "Building $scenario -> $MULTIARCH_IMAGE (dockerfile: $DOCKERFILE)"
+          echo "Building $scenario -> $MULTIARCH_IMAGE (context: $BUILD_CONTEXT, dockerfile: $DOCKERFILE_PATH)"
           # Capture the pushed manifest-list digest at build time (anti-TOCTOU) so
           # signing binds to exactly these bytes rather than re-resolving the tag.
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
             --push \
             --tag "$MULTIARCH_IMAGE" \
-            --file "$DOCKERFILE" \
+            --file "$DOCKERFILE_PATH" \
             --provenance=false \
             --metadata-file "meta-multiarch-${scenario}.json" \
-            .
+            "$BUILD_CONTEXT"
         done
     # Sign the multi-arch scenario images by their manifest-list digest, same
     # key-based no-transparency-log policy as the amd64 signing step above.
